@@ -1,0 +1,146 @@
+# 部署说明
+
+目标形态：应用跑在一台 Linux 主机（下文称 **应用机**）的 `8130` 端口，由 systemd 托管；
+Caddy 跑在另一台带公网域名的主机（下文称 **网关机**）上，把 `https://<域名>/plan/` 反代到应用机。
+
+本地开发不需要这些，直接 `python app.py` 即可。
+
+## 0. 前置条件
+
+- 应用机：Linux（已在 Ubuntu 24.04 验证）、`python3` ≥ 3.10、`git`。
+- 网关机：Caddy 2.7+，已有可用的 HTTPS 站点块（如 `wkeeli.cn { ... }`）。
+- 应用机 8130 端口对网关机可达（本项目的部署中应用机有公网 IP，Caddy 直连 `<ip>:8130`）。
+
+## 1. 应用机：建专用用户与代码目录
+
+```bash
+# 专用运行用户（不能登录，不共享给其他服务）
+sudo useradd --system --home /opt/plan2execute --shell /usr/sbin/nologin plan2execute
+
+# 拉代码（公开仓库直接 clone；私有仓库用部署密钥）
+sudo git clone https://github.com/wzqfwanj/plan2execute.git /opt/plan2execute
+sudo chown -R plan2execute:plan2execute /opt/plan2execute
+sudo chmod -R go-w /opt/plan2execute
+```
+
+## 2. 应用机：写环境变量文件
+
+```bash
+sudo tee /etc/plan2execute.env >/dev/null <<'EOF'
+APP_USERNAME=admin
+APP_PASSWORD=把这里换成随机长口令
+SECRET_KEY=把这里换成64位十六进制
+DATA_DIR=/var/lib/plan2execute
+APP_TZ=Asia/Shanghai
+COOKIE_SECURE=1
+PORT=8130
+EOF
+sudo chmod 600 /etc/plan2execute.env
+sudo chown root:root /etc/plan2execute.env
+```
+
+生成口令的推荐做法：
+
+```bash
+# 密码
+openssl rand -base64 24
+# 会话密钥
+python3 -c "import secrets; print(secrets.token_hex(32))"
+```
+
+> `COOKIE_SECURE=1` 要求浏览器走 HTTPS 访问，否则登录 Cookie 不会保存。
+> 若先用 HTTP 调试（比如直连 `http://<ip>:8130`），先改成 `0`，配好 HTTPS 后再改回 `1`。
+
+## 3. 应用机：安装 systemd 服务
+
+```bash
+sudo cp /opt/plan2execute/deploy/plan2execute.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now plan2execute
+sudo systemctl status plan2execute --no-pager
+```
+
+服务会自动创建数据目录 `/var/lib/plan2execute`（权限 700，属主 `plan2execute`），
+数据库为其中的 `plans.db`。
+
+本机先验证一下：
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8130/    # 期望 303
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8130/login # 期望 200
+```
+
+## 4. 网关机：加 Caddy 路由
+
+编辑站点配置文件（如 `/etc/caddy/Caddyfile`），在 `wkeeli.cn { ... }` 块内、
+兜底的 `reverse_proxy localhost:5000` **之前**插入：
+
+```caddyfile
+redir /plan /plan/ 308
+handle_path /plan/* {
+	reverse_proxy http://<应用机IP>:8130 {
+		header_up X-Forwarded-Prefix /plan
+		header_up X-Forwarded-Proto {scheme}
+	}
+}
+```
+
+改完先备份、再校验、最后热加载：
+
+```bash
+sudo cp /etc/caddy/Caddyfile /etc/caddy/Caddyfile.bak-$(date +%Y%m%d-%H%M%S)
+sudo caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+sudo systemctl reload caddy
+```
+
+## 5. 线上验证
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' https://<域名>/plan/      # 302/303 到 /plan/login
+curl -s -o /dev/null -w '%{http_code}\n' https://<域名>/plan/login # 200
+```
+
+浏览器打开 `https://<域名>/plan/`，用第 2 步的账号密码登录；
+添加一条计划 → 勾选 → 刷新页面，数据应当还在。
+
+## 6. 日志与排错
+
+```bash
+sudo journalctl -u plan2execute -n 100 --no-pager   # 应用日志
+sudo journalctl -u caddy -n 100 --no-pager          # 网关日志
+sudo systemctl restart plan2execute
+```
+
+常见问题：
+
+| 现象 | 原因 | 处理 |
+| --- | --- | --- |
+| 页面样式/脚本 404 | 网关用了 `handle` 而不是 `handle_path`，前缀没去掉 | 改成 `handle_path /plan/*` |
+| 登录后立刻又回登录页 | 走 HTTP 但 `COOKIE_SECURE=1` | 改用 HTTPS，或临时把 `COOKIE_SECURE` 设为 `0` |
+| 登录后刷新又掉登录 | 每次重启 `SECRET_KEY` 都变 | 在 `/etc/plan2execute.env` 固定 `SECRET_KEY` |
+| 502 / connection refused | 应用没起来或端口不对 | `systemctl status plan2execute`、确认 `PORT` 与 Caddy 一致 |
+| 500 且日志有 `unable to open database file` | 数据目录权限不对 | `ls -ld /var/lib/plan2execute`，应为 `plan2execute:plan2execute 700` |
+
+## 7. 升级
+
+```bash
+sudo -u plan2execute git -C /opt/plan2execute pull --ff-only
+sudo systemctl restart plan2execute
+```
+
+## 8. 备份
+
+数据只有 SQLite 一个文件，用 SQLite 自带的在线备份最稳（不停机）：
+
+```bash
+sudo -u plan2execute python3 - <<'PY'
+import sqlite3
+src = sqlite3.connect("/var/lib/plan2execute/plans.db")
+dst = sqlite3.connect("/var/lib/plan2execute/backup-plans.db")
+with dst:
+    src.backup(dst)
+src.close(); dst.close()
+PY
+```
+
+把 `backup-plans.db` 拷走即可；恢复时替换 `plans.db` 后 `systemctl restart plan2execute`。

@@ -1,0 +1,47 @@
+[Unit]
+# 计划 · Plan2Execute：Python 标准库单进程 + SQLite，由 systemd 托管。
+# 安装：sudo cp deploy/plan2execute.service /etc/systemd/system/plan2execute.service
+# 若代码目录不是 /opt/plan2execute，请同步修改 WorkingDirectory / ExecStart。
+Description=Plan2Execute - 极简计划清单 (Python stdlib + SQLite)
+Documentation=https://github.com/wzqfwanj/plan2execute
+After=network.target
+
+[Service]
+Type=simple
+# 专用非 root 运行用户（见 deploy/DEPLOY.md 第 1 节）
+User=plan2execute
+Group=plan2execute
+WorkingDirectory=/opt/plan2execute
+
+# 生产环境变量：APP_USERNAME / APP_PASSWORD / SECRET_KEY / DATA_DIR / APP_TZ / COOKIE_SECURE
+# 文件必须存在且仅 root 可读（chmod 600）；修改后 systemctl restart plan2execute
+EnvironmentFile=/etc/plan2execute.env
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+
+# 标准库直接跑；端口由 PORT 环境变量指定（默认 8130）
+ExecStart=/usr/bin/python3 /opt/plan2execute/app.py
+
+Restart=on-failure
+RestartSec=3
+
+# 数据目录：systemd 自动创建 /var/lib/plan2execute 并授权给运行用户，
+# 与 /etc/plan2execute.env 里的 DATA_DIR=/var/lib/plan2execute 保持一致。
+StateDirectory=plan2execute
+StateDirectoryMode=0700
+ReadWritePaths=/var/lib/plan2execute
+UMask=0077
+
+# 基础加固：只读系统、禁止提权、私有临时目录
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target
