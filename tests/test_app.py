@@ -219,6 +219,16 @@ class PlanAppTest(unittest.TestCase):
         status, _, _ = self.call(opener, "GET", "/static/%2e%2e/app.py")
         self.assertEqual(status, 404)
 
+    def test_09_not_found(self) -> None:
+        status, body, headers = self.call(self.opener(), "GET", "/nope")
+        self.assertEqual(status, 404)
+        self.assertIn("text/html", headers.get("Content-Type", ""))
+        self.assertIn("页面不存在", body.decode("utf-8"))
+        status, body, headers = self.call(self.opener(), "GET", "/api/nope")
+        self.assertEqual(status, 404)
+        self.assertIn("application/json", headers.get("Content-Type", ""))
+        self.assertIn("接口不存在", body.decode("utf-8"))
+
     def test_08_logout(self) -> None:
         opener = self.opener()
         self.login(opener)

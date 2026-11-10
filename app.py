@@ -414,7 +414,23 @@ class Handler(BaseHTTPRequestHandler):
             return self.serve_static(path[len("/static/") :])
         if path == "/favicon.ico":
             return self.serve_static("favicon.svg")
-        self.send_json(404, {"error": "页面不存在"})
+        self.not_found()
+
+    def not_found(self) -> None:
+        """接口路径回 JSON，页面路径回一张极简 404 页。"""
+        if unquote(urlparse(self.path).path).startswith("/api/"):
+            return self.send_json(404, {"error": "接口不存在"})
+        self.send_html(
+            404,
+            '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
+            '<meta name="viewport" content="width=device-width, initial-scale=1">'
+            "<title>页面不存在 · 计划</title>"
+            '<link rel="icon" href="static/favicon.svg" type="image/svg+xml">'
+            '<script src="static/theme.js"></script>'
+            '<link rel="stylesheet" href="static/style.css"></head>'
+            '<body><main class="wrap"><p class="empty">页面不存在。<a href="./">回到计划</a></p>'
+            "</main></body></html>",
+        )
 
     def _post(self) -> None:
         path = unquote(urlparse(self.path).path)
@@ -436,7 +452,7 @@ class Handler(BaseHTTPRequestHandler):
             if len(text) > MAX_TEXT_CHARS:
                 return self.send_json(400, {"error": f"计划内容不能超过 {MAX_TEXT_CHARS} 字"})
             return self.send_json(201, {"item": add_item(text)})
-        self.send_json(404, {"error": "页面不存在"})
+        self.not_found()
 
     def _patch(self) -> None:
         item_id = self.item_id_from_path()
@@ -488,7 +504,11 @@ class Handler(BaseHTTPRequestHandler):
         password = (form.get("password") or [""])[0]
         ip = _client_key(self)
         if _login_locked(ip):
-            return self.send_json(429, {"error": "失败次数过多，请 10 分钟后再试"})
+            return self.serve_page(
+                "login.html",
+                {"{{error}}": "密码错误次数过多，请过 10 分钟再试"},
+                code=429,
+            )
         if not check_login(username, password):
             _note_login_fail(ip)
             return self.serve_page(

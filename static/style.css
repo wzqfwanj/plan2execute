@@ -299,6 +299,11 @@ body {
   text-align: center;
 }
 
+.empty a {
+  color: var(--fg);
+  text-underline-offset: 3px;
+}
+
 @media (hover: none) {
   .del {
     opacity: 0.55;

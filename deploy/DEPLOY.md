@@ -80,7 +80,6 @@ redir /plan /plan/ 308
 handle_path /plan/* {
 	reverse_proxy http://<应用机IP>:8130 {
 		header_up X-Forwarded-Prefix /plan
-		header_up X-Forwarded-Proto {scheme}
 	}
 }
 ```
