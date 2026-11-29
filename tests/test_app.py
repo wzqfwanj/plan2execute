@@ -181,17 +181,18 @@ class PlanAppTest(unittest.TestCase):
 
         status, body, _ = self.call(opener, "GET", "/api/plans")
         items = json.loads(body)["items"]
-        self.assertEqual([item["text"] for item in items], ["跑步 5 公里", "写周报"])
+        # 按添加顺序排列，新条目追加在尾部
+        self.assertEqual([item["text"] for item in items], ["写周报", "跑步 5 公里"])
 
         status, body, _ = self.call(opener, "PATCH", f"/api/plans/{first['id']}", {"done": True})
         self.assertEqual(status, 200)
         self.assertTrue(json.loads(body)["item"]["done"])
 
-        # 已完成的沉到列表末尾，未完成在前
+        # 勾选不改变位置，仍在原来的顺序里
         status, body, _ = self.call(opener, "GET", "/api/plans")
         items = json.loads(body)["items"]
-        self.assertEqual([item["text"] for item in items], ["跑步 5 公里", "写周报"])
-        self.assertTrue(items[-1]["done"])
+        self.assertEqual([item["text"] for item in items], ["写周报", "跑步 5 公里"])
+        self.assertTrue(items[0]["done"])
 
         status, _, _ = self.call(opener, "DELETE", f"/api/plans/{second['id']}")
         self.assertEqual(status, 200)

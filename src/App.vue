@@ -46,14 +46,6 @@ async function api(path, options) {
   return data;
 }
 
-// 未完成在前，同组内新条目在上
-function sortItems() {
-  items.value.sort((a, b) => {
-    if (a.done !== b.done) return a.done ? 1 : -1;
-    return b.id - a.id;
-  });
-}
-
 async function loadPlans() {
   try {
     const data = await api("api/plans");
@@ -71,8 +63,8 @@ async function add() {
   saving.value = true;
   try {
     const data = await api("api/plans", { method: "POST", body: JSON.stringify({ text }) });
+    // 新计划追加到列表尾部
     items.value.push(data.item);
-    sortItems();
     draft.value = "";
     showError("");
   } catch (err) {
@@ -90,7 +82,6 @@ async function toggle(item) {
       body: JSON.stringify({ done: !item.done }),
     });
     item.done = data.item.done;
-    sortItems();
   } catch (err) {
     showError(err.message);
     // 失败时强制重渲染，把勾选框状态还原

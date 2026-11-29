@@ -202,7 +202,7 @@ def row_to_item(row: sqlite3.Row) -> dict:
 def list_items() -> list[dict]:
     with db() as conn:
         rows = conn.execute(
-            "SELECT id, text, done, created_at FROM plans ORDER BY done ASC, id DESC"
+            "SELECT id, text, done, created_at FROM plans ORDER BY id ASC"
         ).fetchall()
     return [row_to_item(r) for r in rows]
 
