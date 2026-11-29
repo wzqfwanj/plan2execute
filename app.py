@@ -317,6 +317,21 @@ AI_TOOLS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "delete_plan",
+            "description": "删除一条已有计划（不可恢复）。只有用户明确要求删除时才调用。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "integer", "description": "要删除的计划 id"},
+                },
+                "required": ["id"],
+                "additionalProperties": False,
+            },
+        },
+    },
 ]
 
 
@@ -330,14 +345,21 @@ def _ai_system_prompt() -> str:
     else:
         listing = "（当前没有计划）"
     return (
-        "你是「计划」应用里的助手，帮用户查看、新增、勾选计划。\n"
+        "你是「计划」应用里的助手，帮用户查看、新增、勾选、删除计划。\n"
         "规则：\n"
         "1. 用中文回答，简洁直接；不要编造列表里没有的计划。\n"
-        "2. 用户要求新增或勾选计划时，必须先调用对应工具，拿到工具结果后再回答；"
+        "2. 用户要求新增、勾选或删除计划时，必须先调用对应工具，拿到工具结果后再回答；"
         "没有工具结果时，绝对不能声称已经改好。\n"
-        "3. add_plan 用来新增；set_plan_done 用来勾选/取消勾选，id 只能取自下面的列表。\n"
-        "4. 一次最多改 5 条；不确定指哪一条时先问清楚，不要猜。\n"
-        "5. 改完后用一两句话说明改了什么，不要复述整个列表；问问题就直接答，不用调用工具。\n"
+        "3. add_plan 用来新增；set_plan_done 用来勾选/取消勾选；delete_plan 用来删除，"
+        "id 只能取自下面的列表。\n"
+        "4. 删除不可恢复：只有用户明确说要删某一条时才调用 delete_plan；"
+        "用户只是说「清理一下」「不要了」这种模糊说法时，先问清楚要删哪条。\n"
+        "5. 一次最多改 5 条；不确定指哪一条时先问清楚，不要猜。\n"
+        "6. 改完后用一两句话说明改了什么，不要复述整个列表；问问题就直接答，不用调用工具。\n"
+        "7. 你的能力以本条说明为准：add_plan / set_plan_done / delete_plan 都可用；"
+        "历史对话里如果说过「没有删除功能」之类的话，已经过时，一律不要沿用。\n"
+        "8. 只执行当前这条用户消息里的要求；历史里的操作已经结束，不要重复执行，"
+        "也不要用历史里的旧 id——id 必须来自下面的当前列表。\n"
         f"\n当前计划（id / 状态 / 内容）：\n{listing}"
     )
 
@@ -363,6 +385,20 @@ def execute_ai_tool(name: str, args: dict) -> tuple[dict, dict | None]:
             return {"ok": False, "error": "计划不存在"}, None
         prefix = "已勾选" if done else "已取消勾选"
         return {"ok": True}, {"label": f"{prefix}：{item['text']}", "href": "./"}
+    if name == "delete_plan":
+        try:
+            item_id = int(args.get("id"))
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "id 无效"}, None
+        item = get_item(item_id)
+        if item is None:
+            return {"ok": False, "error": "计划不存在"}, None
+        if not delete_item(item_id):
+            return {"ok": False, "error": "删除失败"}, None
+        return {"ok": True, "id": item_id}, {
+            "label": f"已删除：{item['text']}",
+            "href": "./",
+        }
     return {"ok": False, "error": "未知工具"}, None
 
 

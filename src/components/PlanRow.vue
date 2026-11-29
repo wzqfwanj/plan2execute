@@ -118,8 +118,8 @@ const emit = defineEmits(["toggle", "remove"]);
   font-size: 18px;
   line-height: 1;
   cursor: pointer;
-  opacity: 0.4;
-  transition: opacity 120ms ease, color 120ms ease;
+  opacity: 0.6;
+  transition: opacity 120ms ease, color 120ms ease, background-color 120ms ease;
 }
 
 .row:hover .del,
@@ -131,5 +131,11 @@ const emit = defineEmits(["toggle", "remove"]);
 .del:focus-visible {
   color: var(--fg);
   outline: none;
+}
+
+@media (hover: none) {
+  .del {
+    opacity: 0.85;
+  }
 }
 </style>
