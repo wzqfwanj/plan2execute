@@ -246,6 +246,22 @@ class PlanAppTest(unittest.TestCase):
         status, _, _ = self.call(opener, "GET", "/api/plans")
         self.assertEqual(status, 401)
 
+    def test_12_theme_css_order(self) -> None:
+        """Element Plus 的样式必须排在我们的灰色覆盖之前，否则按钮会变回 Element 默认色。"""
+        assets = os.path.join(DIST, "assets")
+        combined = ""
+        for name in os.listdir(assets):
+            if name.endswith(".css"):
+                combined += open(os.path.join(assets, name), encoding="utf-8").read()
+        ours = combined.find("--el-button-bg-color:transparent")
+        element = combined.find("--el-button-bg-color:var(--el-fill-color-blank)")
+        self.assertNotEqual(ours, -1, "找不到我们的按钮覆盖规则")
+        self.assertNotEqual(element, -1, "找不到 Element Plus 的按钮默认变量")
+        self.assertGreater(ours, element)
+
+        html = open(os.path.join(DIST, "index.html"), encoding="utf-8").read()
+        self.assertLess(html.find("style.css"), html.find("index.css"))
+
     def test_09_not_found(self) -> None:
         status, body, headers = self.call(self.opener(), "GET", "/nope")
         self.assertEqual(status, 404)

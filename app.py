@@ -97,18 +97,20 @@ ASSET_TYPES = {
     ".woff2": "font/woff2",
 }
 
-# 404 页引用构建产物里的样式表（存在才引用，避免多一次 404）
-def _first_asset(ext: str) -> str:
+# 404 页引用构建产物里的样式表：基础排版在前、Element 主题在后
+def _style_assets() -> list[str]:
     try:
-        for name in sorted(os.listdir(ASSETS_DIR)):
-            if name.endswith(ext):
-                return "assets/" + name
+        existing = [name for name in os.listdir(ASSETS_DIR) if name.endswith(".css")]
     except OSError:
-        pass
-    return ""
+        return []
+    order = ["style.css", "index.css"]  # 见 vite 配置里的固定产物名
+    picked = [name for name in order if name in existing]
+    if not picked:
+        picked = sorted(name for name in existing if name != "login.css")
+    return ["assets/" + name for name in picked]
 
 
-STYLE_ASSET = _first_asset(".css")
+STYLE_ASSETS = _style_assets()
 
 SECURITY_HEADERS = (
     (
@@ -705,7 +707,9 @@ class Handler(BaseHTTPRequestHandler):
         """接口路径回 JSON，页面路径回一张极简 404 页。"""
         if unquote(urlparse(self.path).path).startswith("/api/"):
             return self.send_json(404, {"error": "接口不存在"})
-        style = f'<link rel="stylesheet" href="{STYLE_ASSET}">' if STYLE_ASSET else ""
+        styles = "".join(
+            f'<link rel="stylesheet" href="{href}">' for href in STYLE_ASSETS
+        )
         self.send_html(
             404,
             '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
@@ -713,7 +717,7 @@ class Handler(BaseHTTPRequestHandler):
             '<meta name="color-scheme" content="dark">'
             "<title>页面不存在 · 计划</title>"
             '<link rel="icon" href="data:,">'
-            f"{style}</head>"
+            f"{styles}</head>"
             '<body><main><header class="head"><div><h1>页面不存在</h1>'
             '<p class="sub">这个地址没有内容。</p></div></header>'
             '<div class="content"><p><a href="./">回到计划</a></p></div></main></body></html>',
