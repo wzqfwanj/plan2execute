@@ -1,6 +1,7 @@
 <script setup>
-// 计划页根组件：页头 + 输入框 + 计划列表
+// 计划页根组件：左侧计划列表 + 右侧 AI 助手面板
 import { computed, onMounted, ref } from "vue";
+import AiChatPanel from "./components/AiChatPanel.vue";
 import PlanRow from "./components/PlanRow.vue";
 
 const items = ref([]);
@@ -10,6 +11,12 @@ const loading = ref(true);
 const saving = ref(false);
 const inputEl = ref(null);
 let errorTimer = 0;
+
+const suggestions = [
+  { label: "还有什么没做", prompt: "我现在还有哪些计划没做完？" },
+  { label: "加一条计划", prompt: "帮我加一条计划：明天交周报" },
+  { label: "总结一下", prompt: "总结一下我的计划情况" },
+];
 
 const doneCount = computed(() => items.value.filter((item) => item.done).length);
 
@@ -45,6 +52,17 @@ function sortItems() {
     if (a.done !== b.done) return a.done ? 1 : -1;
     return b.id - a.id;
   });
+}
+
+async function loadPlans() {
+  try {
+    const data = await api("api/plans");
+    items.value = data.items || [];
+  } catch (err) {
+    showError(err.message);
+  } finally {
+    loading.value = false;
+  }
 }
 
 async function add() {
@@ -98,21 +116,11 @@ async function logout() {
   }
 }
 
-onMounted(async () => {
-  try {
-    const data = await api("api/plans");
-    items.value = data.items || [];
-  } catch (err) {
-    showError(err.message);
-  } finally {
-    loading.value = false;
-    inputEl.value?.focus();
-  }
-});
+onMounted(loadPlans);
 </script>
 
 <template>
-  <main>
+  <main class="page">
     <header class="head">
       <div>
         <h1>计划</h1>
@@ -121,40 +129,58 @@ onMounted(async () => {
       <button class="logout" type="button" @click="logout">退出</button>
     </header>
 
-    <div class="content">
-      <form class="add" @submit.prevent="add">
-        <input
-          ref="inputEl"
-          v-model="draft"
-          class="add-input"
-          type="text"
-          maxlength="500"
-          placeholder="写一条计划，回车添加"
-          aria-label="新计划"
-          :disabled="saving"
+    <div class="content layout">
+      <section class="plans-col">
+        <form class="add" @submit.prevent="add">
+          <input
+            ref="inputEl"
+            v-model="draft"
+            class="add-input"
+            type="text"
+            maxlength="500"
+            placeholder="写一条计划，回车添加"
+            aria-label="新计划"
+            :disabled="saving"
+          />
+          <button class="add-btn" type="submit" :disabled="saving || !draft.trim()">添加</button>
+        </form>
+
+        <p v-if="error" class="error" role="alert">{{ error }}</p>
+
+        <ul v-if="items.length" class="list">
+          <PlanRow
+            v-for="item in items"
+            :key="item.id"
+            :item="item"
+            @toggle="toggle"
+            @remove="remove"
+          />
+        </ul>
+        <p v-else-if="!loading" class="empty">还没有计划。写下第一条吧。</p>
+
+        <p v-if="items.length" class="counter">{{ doneCount }} / {{ items.length }} 已完成</p>
+      </section>
+
+      <section class="chat-col">
+        <AiChatPanel
+          api="api/ai/chat"
+          history-api="api/ai/chat/history"
+          title="计划助手"
+          welcome="我是计划助手：可以回答计划相关的问题，也能按你的意思新增或勾选计划。"
+          :suggestions="suggestions"
+          placeholder="问点什么，或说「加一条：明天交周报」"
+          @changed="loadPlans"
         />
-        <button class="add-btn" type="submit" :disabled="saving || !draft.trim()">添加</button>
-      </form>
-
-      <p v-if="error" class="error" role="alert">{{ error }}</p>
-
-      <ul v-if="items.length" class="list">
-        <PlanRow
-          v-for="item in items"
-          :key="item.id"
-          :item="item"
-          @toggle="toggle"
-          @remove="remove"
-        />
-      </ul>
-      <p v-else-if="!loading" class="empty">还没有计划。写下第一条吧。</p>
-
-      <p v-if="items.length" class="counter">{{ doneCount }} / {{ items.length }} 已完成</p>
+      </section>
     </div>
   </main>
 </template>
 
 <style scoped>
+.page {
+  max-width: 1120px;
+}
+
 .head {
   display: flex;
   align-items: flex-start;
@@ -178,6 +204,23 @@ onMounted(async () => {
 .logout:focus-visible {
   color: var(--fg);
   outline: none;
+}
+
+.layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 400px;
+  gap: 32px;
+  align-items: start;
+}
+
+.plans-col {
+  min-width: 0;
+}
+
+.chat-col {
+  position: sticky;
+  top: 24px;
+  min-width: 0;
 }
 
 .add {
@@ -255,6 +298,17 @@ onMounted(async () => {
   margin: 26px 0 0;
   color: var(--muted);
   font-size: 13px;
+}
+
+@media (max-width: 960px) {
+  .layout {
+    grid-template-columns: 1fr;
+    gap: 28px;
+  }
+
+  .chat-col {
+    position: static;
+  }
 }
 
 @media (max-width: 560px) {

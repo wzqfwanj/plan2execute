@@ -44,6 +44,8 @@ import sys
 import threading
 import time
 import traceback
+import urllib.error
+import urllib.request
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from http.cookies import SimpleCookie
@@ -66,6 +68,19 @@ SESSION_COOKIE = "p2e_session"
 SESSION_TTL = 30 * 24 * 3600  # 30 天
 MAX_TEXT_CHARS = 500
 MAX_BODY_BYTES = 64 * 1024
+
+# AI 助手：默认走阿里云百炼（DashScope）的 OpenAI 兼容接口
+AI_API_KEY = (os.environ.get("DASHSCOPE_API_KEY") or os.environ.get("AI_API_KEY") or "").strip()
+AI_BASE_URL = (
+    os.environ.get("AI_BASE_URL") or "https://dashscope.aliyuncs.com/compatible-mode/v1"
+).rstrip("/")
+AI_MODEL = os.environ.get("AI_MODEL", "qwen-plus")
+AI_VISION_MODEL = os.environ.get("AI_VISION_MODEL", "qwen3-vl-plus")
+AI_TIMEOUT = int(os.environ.get("AI_TIMEOUT", "60"))
+AI_MAX_ROUNDS = 3
+AI_MAX_MESSAGE = 2000
+AI_MAX_IMAGE = 10 * 1024 * 1024
+AI_HISTORY_LIMIT = 20
 
 # 简单的内存登录限流：同一 IP 10 分钟内失败 10 次则暂时拒绝
 _FAILED_LOGINS: dict[str, list[float]] = {}
@@ -98,7 +113,7 @@ STYLE_ASSET = _first_asset(".css")
 SECURITY_HEADERS = (
     (
         "Content-Security-Policy",
-        "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+        "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; "
         "connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
     ),
     ("X-Content-Type-Options", "nosniff"),
@@ -161,6 +176,16 @@ def init_db() -> None:
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS ai_messages (
+                id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                role       TEXT    NOT NULL,
+                content    TEXT    NOT NULL,
+                created_at TEXT    NOT NULL
+            )
+            """
+        )
 
 
 def row_to_item(row: sqlite3.Row) -> dict:
@@ -213,6 +238,245 @@ def delete_item(item_id: int) -> bool:
     with db() as conn:
         cur = conn.execute("DELETE FROM plans WHERE id = ?", (item_id,))
         return cur.rowcount > 0
+
+
+# ---------------------------------------------------------------- AI 助手
+
+
+class AiError(Exception):
+    """AI 服务不可用时抛出，由接口层转成 502。"""
+
+
+def detect_image(data: bytes) -> str:
+    """按文件头识别图片类型，只放行常见位图。"""
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return ""
+
+
+def parse_multipart(content_type: str, body: bytes) -> dict[str, bytes]:
+    """极简 multipart/form-data 解析：只取字段名与内容，够聊天接口用。"""
+    match = re.search(r'boundary="?([^";]+)"?', content_type or "")
+    if not match:
+        return {}
+    boundary = b"--" + match.group(1).encode("utf-8")
+    fields: dict[str, bytes] = {}
+    for chunk in body.split(boundary)[1:]:
+        if chunk[:2] == b"--":
+            break
+        if chunk.startswith(b"\r\n"):
+            chunk = chunk[2:]
+        head, sep, payload = chunk.partition(b"\r\n\r\n")
+        if not sep:
+            continue
+        if payload.endswith(b"\r\n"):
+            payload = payload[:-2]
+        name = re.search(r'name="([^"]*)"', head.decode("utf-8", "replace"))
+        if name:
+            fields[name.group(1)] = payload
+    return fields
+
+
+AI_TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "add_plan",
+            "description": "新增一条计划。用户明确要求加计划时调用。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "text": {"type": "string", "description": "计划内容，一句话，不超过 500 字"}
+                },
+                "required": ["text"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "set_plan_done",
+            "description": "勾选或取消勾选一条已有计划，id 必须来自当前计划列表。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "integer", "description": "计划 id"},
+                    "done": {"type": "boolean", "description": "true 勾选完成，false 取消完成"},
+                },
+                "required": ["id", "done"],
+                "additionalProperties": False,
+            },
+        },
+    },
+]
+
+
+def _ai_system_prompt() -> str:
+    plans = list_items()
+    if plans:
+        lines = []
+        for item in plans[:80]:
+            lines.append(f"[{item['id']}] {'已完成' if item['done'] else '未完成'} {item['text']}")
+        listing = "\n".join(lines)
+    else:
+        listing = "（当前没有计划）"
+    return (
+        "你是「计划」应用里的助手，帮用户查看、新增、勾选计划。\n"
+        "规则：\n"
+        "1. 用中文回答，简洁直接；不要编造列表里没有的计划。\n"
+        "2. 用户要新增计划时调用 add_plan；要勾选或取消勾选时调用 set_plan_done，id 只能取自下面的列表。\n"
+        "3. 一次最多改 5 条；不确定指哪一条时先问清楚，不要猜。\n"
+        "4. 改完后用一两句话说明改了什么，不要复述整个列表。\n"
+        "5. 你只能通过工具改计划；不要声称做了实际没做的事。\n"
+        f"\n当前计划（id / 状态 / 内容）：\n{listing}"
+    )
+
+
+def execute_ai_tool(name: str, args: dict) -> tuple[dict, dict | None]:
+    """执行一次工具调用，返回（给模型的结果, 给前端展示的变更）。"""
+    if name == "add_plan":
+        raw = args.get("text")
+        text = re.sub(r"[\r\n\t]+", " ", raw).strip() if isinstance(raw, str) else ""
+        if not text:
+            return {"ok": False, "error": "计划内容为空"}, None
+        text = text[:MAX_TEXT_CHARS]
+        item = add_item(text)
+        return {"ok": True, "id": item["id"]}, {"label": f"已添加：{text}", "href": "./"}
+    if name == "set_plan_done":
+        try:
+            item_id = int(args.get("id"))
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "id 无效"}, None
+        done = bool(args.get("done"))
+        item = set_done(item_id, done)
+        if item is None:
+            return {"ok": False, "error": "计划不存在"}, None
+        prefix = "已勾选" if done else "已取消勾选"
+        return {"ok": True}, {"label": f"{prefix}：{item['text']}", "href": "./"}
+    return {"ok": False, "error": "未知工具"}, None
+
+
+def ai_request(messages: list[dict], tools: list[dict] | None, vision: bool) -> dict:
+    payload = {
+        "model": AI_VISION_MODEL if vision else AI_MODEL,
+        "messages": messages,
+        "temperature": 0.3,
+    }
+    if tools:
+        payload["tools"] = tools
+    request = urllib.request.Request(
+        AI_BASE_URL + "/chat/completions",
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        headers={
+            "Authorization": "Bearer " + AI_API_KEY,
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=AI_TIMEOUT) as response:
+            return json.load(response)
+    except urllib.error.HTTPError as exc:
+        detail = ""
+        try:
+            data = json.loads(exc.read().decode("utf-8", "replace"))
+            error = data.get("error")
+            detail = error.get("message") if isinstance(error, dict) else str(error or "")
+        except (ValueError, UnicodeDecodeError, OSError):
+            detail = ""
+        detail = re.sub(r"\s+", " ", detail).strip()[:120]
+        raise AiError(f"AI 服务返回 {exc.code}：{detail}" if detail else f"AI 服务返回 {exc.code}，请稍后再试") from exc
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise AiError("AI 服务连接失败，请稍后再试") from exc
+
+
+def run_ai(message: str, history: list[dict], image: bytes | None, image_mime: str) -> tuple[str, list[dict]]:
+    """带工具调用的多轮对话；返回（回复文本, 变更列表）。"""
+    messages: list[dict] = [{"role": "system", "content": _ai_system_prompt()}]
+    for item in history[-12:]:
+        if item["role"] in ("user", "assistant") and item["content"].strip():
+            messages.append({"role": item["role"], "content": item["content"][:AI_MAX_MESSAGE]})
+
+    if image:
+        data_uri = f"data:{image_mime};base64,{base64.b64encode(image).decode('ascii')}"
+        messages.append(
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": message or "看看这张截图"},
+                    {"type": "image_url", "image_url": {"url": data_uri}},
+                ],
+            }
+        )
+    else:
+        messages.append({"role": "user", "content": message})
+
+    changes: list[dict] = []
+    for _ in range(AI_MAX_ROUNDS):
+        data = ai_request(messages, None if image else AI_TOOLS, vision=bool(image))
+        choices = data.get("choices") or [{}]
+        choice = choices[0].get("message") or {}
+        tool_calls = choice.get("tool_calls") or []
+        if not tool_calls:
+            text = (choice.get("content") or "").strip()
+            return text or "……", changes
+        messages.append(
+            {
+                "role": "assistant",
+                "content": choice.get("content") or None,
+                "tool_calls": tool_calls,
+            }
+        )
+        for call in tool_calls[:5]:
+            function = call.get("function") or {}
+            try:
+                args = json.loads(function.get("arguments") or "{}")
+            except ValueError:
+                args = {}
+            result, change = execute_ai_tool(
+                function.get("name") or "", args if isinstance(args, dict) else {}
+            )
+            if change:
+                changes.append(change)
+            messages.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": call.get("id") or "",
+                    "content": json.dumps(result, ensure_ascii=False),
+                }
+            )
+    return ("已经按你的意思改好了，看看左侧列表。" if changes else "这次没有改动计划。"), changes
+
+
+def save_ai_turn(user_text: str, reply: str) -> None:
+    with db() as conn:
+        conn.execute(
+            "INSERT INTO ai_messages (role, content, created_at) VALUES (?, ?, ?)",
+            ("user", user_text, now_iso()),
+        )
+        conn.execute(
+            "INSERT INTO ai_messages (role, content, created_at) VALUES (?, ?, ?)",
+            ("assistant", reply, now_iso()),
+        )
+        conn.execute(
+            "DELETE FROM ai_messages WHERE id NOT IN "
+            "(SELECT id FROM ai_messages ORDER BY id DESC LIMIT 200)"
+        )
+
+
+def ai_history(limit: int = AI_HISTORY_LIMIT) -> list[dict]:
+    with db() as conn:
+        rows = conn.execute(
+            "SELECT role, content FROM ai_messages ORDER BY id DESC LIMIT ?", (limit,)
+        ).fetchall()
+    return [{"role": row["role"], "content": row["content"]} for row in reversed(rows)]
 
 
 # ------------------------------------------------------------------ 登录 / 会话
@@ -359,12 +623,12 @@ class Handler(BaseHTTPRequestHandler):
         forwarded_host = (self.headers.get("X-Forwarded-Host") or "").lower()
         return bool(origin_host) and origin_host in (host, forwarded_host)
 
-    def read_body(self) -> bytes | None:
+    def read_body(self, limit: int = MAX_BODY_BYTES) -> bytes | None:
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             return None
-        if length < 0 or length > MAX_BODY_BYTES:
+        if length < 0 or length > limit:
             return None
         return self.rfile.read(length)
 
@@ -428,6 +692,10 @@ class Handler(BaseHTTPRequestHandler):
             if not self.require_api():
                 return
             return self.send_json(200, {"items": list_items()})
+        if path == "/api/ai/chat/history":
+            if not self.require_api():
+                return
+            return self.send_json(200, {"messages": ai_history()})
         if path.startswith("/assets/"):
             return self.serve_asset(path[len("/assets/") :])
         self.not_found()
@@ -470,7 +738,65 @@ class Handler(BaseHTTPRequestHandler):
             if len(text) > MAX_TEXT_CHARS:
                 return self.send_json(400, {"error": f"计划内容不能超过 {MAX_TEXT_CHARS} 字"})
             return self.send_json(201, {"item": add_item(text)})
+        if path == "/api/ai/chat":
+            return self.handle_ai_chat()
         self.not_found()
+
+    # ---- AI 助手 ----
+
+    def handle_ai_chat(self) -> None:
+        if not self.same_origin():
+            return self.send_json(403, {"error": "跨站请求被拒绝"})
+        if not self.require_api():
+            return
+        content_type = self.headers.get("Content-Type") or ""
+        if not content_type.lower().startswith("multipart/form-data"):
+            return self.send_json(415, {"error": "请求格式错误"})
+        if not AI_API_KEY:
+            return self.send_json(
+                503, {"error": "AI 助手还没配置服务密钥（DASHSCOPE_API_KEY）"}
+            )
+        body = self.read_body(limit=AI_MAX_IMAGE + 512 * 1024)
+        if body is None:
+            return self.send_json(413, {"error": "请求内容过大"})
+
+        fields = parse_multipart(content_type, body)
+        message = (fields.get("message") or b"").decode("utf-8", "replace").strip()[:AI_MAX_MESSAGE]
+        image = fields.get("image") or b""
+        image_mime = detect_image(image) if image else ""
+        if image and not image_mime:
+            return self.send_json(400, {"error": "只支持 PNG / JPG / GIF / WebP 图片"})
+        if image and len(image) > AI_MAX_IMAGE:
+            return self.send_json(413, {"error": "图片不能超过 10MB"})
+        if not message and not image:
+            return self.send_json(400, {"error": "消息不能为空"})
+
+        history: list[dict] = []
+        try:
+            raw = json.loads((fields.get("history") or b"[]").decode("utf-8", "replace"))
+            if isinstance(raw, list):
+                for item in raw[-12:]:
+                    if (
+                        isinstance(item, dict)
+                        and item.get("role") in ("user", "assistant")
+                        and isinstance(item.get("content"), str)
+                    ):
+                        history.append(
+                            {"role": item["role"], "content": item["content"][:AI_MAX_MESSAGE]}
+                        )
+        except (ValueError, UnicodeDecodeError):
+            history = []
+
+        try:
+            reply, changes = run_ai(message, history, image or None, image_mime)
+        except AiError as exc:
+            return self.send_json(502, {"error": str(exc)})
+        except Exception:  # noqa: BLE001 - 上游异常统一兜底
+            traceback.print_exc()
+            return self.send_json(502, {"error": "AI 服务异常，请稍后再试"})
+
+        save_ai_turn(message or "（发送了一张截图）", reply)
+        return self.send_json(200, {"reply": reply, "changes": changes})
 
     def _patch(self) -> None:
         item_id = self.item_id_from_path()

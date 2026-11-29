@@ -56,6 +56,8 @@ class PlanAppTest(unittest.TestCase):
             PORT=str(port),
             HOST="127.0.0.1",
             PYTHONUNBUFFERED="1",
+            DASHSCOPE_API_KEY="",
+            AI_API_KEY="",
         )
         cls.server = subprocess.Popen(
             [sys.executable, APP],
@@ -121,6 +123,16 @@ class PlanAppTest(unittest.TestCase):
             opener, "POST", "/login", {"username": USERNAME, "password": PASSWORD}
         )
         self.assertEqual(status, 200, body)
+
+    def call_raw(self, opener, method: str, path: str, data: bytes, content_type: str):
+        req = urllib.request.Request(
+            self.base + path, data=data, headers={"Content-Type": content_type}, method=method
+        )
+        try:
+            with opener.open(req, timeout=10) as resp:
+                return resp.status, resp.read(), dict(resp.headers)
+        except urllib.error.HTTPError as err:
+            return err.code, err.read(), dict(err.headers)
 
     # ---- 用例 ----
 
@@ -243,6 +255,42 @@ class PlanAppTest(unittest.TestCase):
         self.assertEqual(status, 404)
         self.assertIn("application/json", headers.get("Content-Type", ""))
         self.assertIn("接口不存在", body.decode("utf-8"))
+
+    def test_10_ai_requires_login(self) -> None:
+        status, _, _ = self.call(self.opener(), "GET", "/api/ai/chat/history")
+        self.assertEqual(status, 401)
+        boundary = "----testboundary"
+        payload = (
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"message\"\r\n\r\nhi\r\n"
+            f"--{boundary}--\r\n"
+        ).encode()
+        status, _, _ = self.call_raw(
+            self.opener(), "POST", "/api/ai/chat", payload,
+            f"multipart/form-data; boundary={boundary}",
+        )
+        self.assertEqual(status, 401)
+
+    def test_11_ai_without_key(self) -> None:
+        opener = self.opener()
+        self.login(opener)
+        status, body, _ = self.call(opener, "POST", "/api/ai/chat")
+        self.assertEqual(status, 415)
+
+        boundary = "----testboundary"
+        payload = (
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"message\"\r\n\r\nhi\r\n"
+            f"--{boundary}--\r\n"
+        ).encode()
+        status, body, _ = self.call_raw(
+            opener, "POST", "/api/ai/chat", payload,
+            f"multipart/form-data; boundary={boundary}",
+        )
+        self.assertEqual(status, 503)
+        self.assertIn("DASHSCOPE_API_KEY", body.decode("utf-8"))
+
+        status, body, _ = self.call(opener, "GET", "/api/ai/chat/history")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["messages"], [])
 
 
 if __name__ == "__main__":
