@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """计划 · Plan2Execute 黑盒测试：起一个真实服务进程，走一遍完整用户流程。
 
+前置：先在项目根目录构建前端（npm install && npm run build），再运行
+
     python -m unittest discover -s tests -v
 """
 
@@ -9,6 +11,7 @@ from __future__ import annotations
 import http.cookiejar
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -21,6 +24,7 @@ import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 APP = os.path.join(ROOT, "app.py")
+DIST = os.path.join(ROOT, "dist")
 
 USERNAME = "tester"
 PASSWORD = "s3cret-test-pass"
@@ -38,6 +42,8 @@ class PlanAppTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
+        if not os.path.isfile(os.path.join(DIST, "index.html")):
+            raise RuntimeError("缺少 dist/index.html，请先在项目根目录运行 npm install && npm run build")
         cls.tmp = tempfile.TemporaryDirectory()
         port = free_port()
         cls.base = f"http://127.0.0.1:{port}"
@@ -111,18 +117,10 @@ class PlanAppTest(unittest.TestCase):
             return err.code, err.read(), dict(err.headers)
 
     def login(self, opener) -> None:
-        data = urllib.parse.urlencode({"username": USERNAME, "password": PASSWORD}).encode()
-        req = urllib.request.Request(
-            self.base + "/login",
-            data=data,
-            headers={"Content-Type": "application/x-www-form-urlencoded"},
-            method="POST",
+        status, body, _ = self.call(
+            opener, "POST", "/login", {"username": USERNAME, "password": PASSWORD}
         )
-        try:
-            opener.open(req, timeout=10).close()
-        except urllib.error.HTTPError as err:
-            if err.code != 303:
-                raise
+        self.assertEqual(status, 200, body)
 
     # ---- 用例 ----
 
@@ -131,24 +129,20 @@ class PlanAppTest(unittest.TestCase):
         self.assertEqual(status, 303)
         self.assertEqual(headers.get("Location"), "login")
 
-    def test_02_login_page(self) -> None:
+    def test_02_login_page_is_spa(self) -> None:
         status, body, _ = self.call(self.opener(), "GET", "/login")
         self.assertEqual(status, 200)
-        self.assertIn("计划", body.decode("utf-8"))
+        html = body.decode("utf-8")
+        self.assertIn('<div id="app">', html)
+        self.assertIn("登录 · 计划", html)
 
     def test_03_wrong_password(self) -> None:
-        opener = self.opener()
-        data = urllib.parse.urlencode({"username": USERNAME, "password": "wrong"}).encode()
-        req = urllib.request.Request(
-            self.base + "/login",
-            data=data,
-            headers={"Content-Type": "application/x-www-form-urlencoded"},
-            method="POST",
+        status, body, headers = self.call(
+            self.opener(), "POST", "/login", {"username": USERNAME, "password": "wrong"}
         )
-        with self.assertRaises(urllib.error.HTTPError) as ctx:
-            opener.open(req, timeout=10)
-        self.assertEqual(ctx.exception.code, 401)
-        self.assertIn("账号或密码不对", ctx.exception.read().decode("utf-8"))
+        self.assertEqual(status, 401)
+        self.assertIn("application/json", headers.get("Content-Type", ""))
+        self.assertIn("账号或密码不对", json.loads(body)["error"])
 
     def test_04_api_requires_login(self) -> None:
         status, body, _ = self.call(self.opener(), "GET", "/api/plans")
@@ -161,7 +155,7 @@ class PlanAppTest(unittest.TestCase):
 
         status, body, _ = self.call(opener, "GET", "/")
         self.assertEqual(status, 200)
-        self.assertIn("写一条计划", body.decode("utf-8"))
+        self.assertIn('<div id="app">', body.decode("utf-8"))
 
         status, body, _ = self.call(opener, "POST", "/api/plans", {"text": "写周报"})
         self.assertEqual(status, 201)
@@ -209,15 +203,36 @@ class PlanAppTest(unittest.TestCase):
         status, _, _ = self.call(opener, "DELETE", "/api/plans/99999")
         self.assertEqual(status, 404)
 
-    def test_07_static_and_traversal(self) -> None:
+    def test_07_built_assets_and_traversal(self) -> None:
         opener = self.opener()
-        status, body, headers = self.call(opener, "GET", "/static/style.css")
+        status, body, _ = self.call(opener, "GET", "/login")
         self.assertEqual(status, 200)
-        self.assertIn("text/css", headers.get("Content-Type", ""))
-        status, _, _ = self.call(opener, "GET", "/static/../app.py")
+        html = body.decode("utf-8")
+        asset_paths = re.findall(r'(?:src|href)="\./(assets/[^"]+)"', html)
+        self.assertTrue(asset_paths, "构建产物里找不到 assets 引用")
+        for asset in asset_paths:
+            status, _, headers = self.call(opener, "GET", "/" + asset)
+            self.assertEqual(status, 200, asset)
+            if asset.endswith(".js"):
+                self.assertIn("javascript", headers.get("Content-Type", ""))
+            if asset.endswith(".css"):
+                self.assertIn("text/css", headers.get("Content-Type", ""))
+
+        status, _, _ = self.call(opener, "GET", "/assets/../app.py")
         self.assertEqual(status, 404)
-        status, _, _ = self.call(opener, "GET", "/static/%2e%2e/app.py")
+        status, _, _ = self.call(opener, "GET", "/assets/%2e%2e/app.py")
         self.assertEqual(status, 404)
+
+    def test_08_logout(self) -> None:
+        opener = self.opener()
+        self.login(opener)
+        status, _, _ = self.call(opener, "GET", "/api/plans")
+        self.assertEqual(status, 200)
+        status, body, _ = self.call(opener, "POST", "/logout")
+        self.assertEqual(status, 200)
+        self.assertTrue(json.loads(body)["ok"])
+        status, _, _ = self.call(opener, "GET", "/api/plans")
+        self.assertEqual(status, 401)
 
     def test_09_not_found(self) -> None:
         status, body, headers = self.call(self.opener(), "GET", "/nope")
@@ -228,19 +243,6 @@ class PlanAppTest(unittest.TestCase):
         self.assertEqual(status, 404)
         self.assertIn("application/json", headers.get("Content-Type", ""))
         self.assertIn("接口不存在", body.decode("utf-8"))
-
-    def test_08_logout(self) -> None:
-        opener = self.opener()
-        self.login(opener)
-        status, _, _ = self.call(opener, "GET", "/api/plans")
-        self.assertEqual(status, 200)
-        req = urllib.request.Request(self.base + "/logout", data=b"", method="POST")
-        try:
-            opener.open(req, timeout=10).close()
-        except urllib.error.HTTPError as err:
-            self.assertEqual(err.code, 303)
-        status, _, _ = self.call(opener, "GET", "/api/plans")
-        self.assertEqual(status, 401)
 
 
 if __name__ == "__main__":

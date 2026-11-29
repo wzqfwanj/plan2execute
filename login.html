@@ -1,31 +1,14 @@
 <!doctype html>
 <html lang="zh-CN">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>登录 · 计划</title>
-  <link rel="icon" href="static/favicon.svg" type="image/svg+xml">
-  <script src="static/theme.js"></script>
-  <link rel="stylesheet" href="static/style.css">
-</head>
-<body class="login-page">
-  <button class="icon-btn login-theme" id="theme-toggle" type="button" aria-label="切换明暗主题" title="切换明暗主题">◐</button>
-
-  <main class="login">
-    <h1 class="login-title">计划</h1>
-    <p class="login-sub">登录后查看你的计划</p>
-    <form class="login-form" method="post" action="login">
-      <label class="field">
-        <span class="field-label">账号</span>
-        <input class="input" type="text" name="username" autocomplete="username" required autofocus>
-      </label>
-      <label class="field">
-        <span class="field-label">密码</span>
-        <input class="input" type="password" name="password" autocomplete="current-password" required>
-      </label>
-      <p class="form-error" role="alert">{{error}}</p>
-      <button class="primary-btn" type="submit">登录</button>
-    </form>
-  </main>
-</body>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>登录 · 计划</title>
+    <link rel="icon" href="data:," />
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module" src="/src/login.js"></script>
+  </body>
 </html>

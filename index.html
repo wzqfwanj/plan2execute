@@ -1,38 +1,15 @@
 <!doctype html>
 <html lang="zh-CN">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>计划</title>
-  <link rel="icon" href="static/favicon.svg" type="image/svg+xml">
-  <script src="static/theme.js"></script>
-  <link rel="stylesheet" href="static/style.css">
-</head>
-<body>
-  <header class="top">
-    <a class="brand" href="./">计划</a>
-    <div class="top-actions">
-      <span class="counter" id="counter" aria-live="polite"></span>
-      <button class="icon-btn" id="theme-toggle" type="button" aria-label="切换明暗主题" title="切换明暗主题">◐</button>
-      <form class="inline-form" method="post" action="logout">
-        <button class="text-btn" type="submit">退出</button>
-      </form>
-    </div>
-  </header>
-
-  <main class="wrap">
-    <form class="add-row" id="add-form" autocomplete="off">
-      <input class="input" id="new-plan" type="text" name="text" maxlength="500"
-             placeholder="写一条计划，回车添加" aria-label="新计划" autofocus>
-      <button class="primary-btn" type="submit">添加</button>
-    </form>
-
-    <p class="form-error" id="error" role="alert"></p>
-
-    <ul class="plans" id="plans"></ul>
-    <p class="empty" id="empty" hidden>还没有计划。写下第一条吧。</p>
-  </main>
-
-  <script src="static/app.js"></script>
-</body>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>计划</title>
+    <!-- 空 favicon：避免浏览器额外请求 -->
+    <link rel="icon" href="data:," />
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module" src="/src/main.js"></script>
+  </body>
 </html>

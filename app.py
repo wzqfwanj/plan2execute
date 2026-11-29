@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """计划 · Plan2Execute —— 极简计划清单：文本输入，每行可勾选完成。
 
-纯 Python 标准库实现（零第三方依赖）+ 原生 HTML/CSS/JS 前端 + SQLite 存储。
+纯 Python 标准库后端（零第三方依赖）+ Vue 3 / Vite 构建产物 + SQLite 存储。
 
 页面
-    /                 计划列表（需登录）
-    /login            登录页
-    /logout           退出登录（POST）
+    /                 计划列表（需登录，托管 dist/index.html）
+    /login            登录页（托管 dist/login.html）
 
 接口
+    POST   /login            登录  {"username": "...", "password": "..."}
+    POST   /logout           退出登录
     GET    /api/plans        读取全部计划（未完成在前，新条目在上）
     POST   /api/plans        新增一条计划        {"text": "..."}
     PATCH  /api/plans/<id>   勾选 / 取消勾选      {"done": true|false}
@@ -24,6 +25,7 @@
     HOST / PORT     监听地址 / 端口（默认 0.0.0.0 / 8130）
 
 用法
+    npm run build                    # 先构建前端到 dist/
     python app.py                    # 默认 http://127.0.0.1:8130
     PORT=9000 python app.py          # 指定端口
 """
@@ -46,10 +48,12 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import unquote, urlparse
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-STATIC_DIR = os.path.join(BASE_DIR, "static")
+# 前端是 Vue 3 + Vite 项目，构建产物在 dist/（npm run build）
+DIST_DIR = os.path.join(BASE_DIR, "dist")
+ASSETS_DIR = os.path.join(DIST_DIR, "assets")
 DATA_DIR = os.path.abspath(os.environ.get("DATA_DIR") or os.path.join(BASE_DIR, "data"))
 DB_PATH = os.path.join(DATA_DIR, "plans.db")
 
@@ -69,15 +73,27 @@ _LOGIN_WINDOW = 600
 _LOGIN_MAX_FAILS = 10
 _LOGIN_LOCK = threading.Lock()
 
-STATIC_TYPES = {
+ASSET_TYPES = {
     ".css": "text/css; charset=utf-8",
     ".js": "text/javascript; charset=utf-8",
     ".svg": "image/svg+xml",
     ".png": "image/png",
-    ".ico": "image/x-icon",
     ".webp": "image/webp",
     ".woff2": "font/woff2",
 }
+
+# 404 页引用构建产物里的样式表（存在才引用，避免多一次 404）
+def _first_asset(ext: str) -> str:
+    try:
+        for name in sorted(os.listdir(ASSETS_DIR)):
+            if name.endswith(ext):
+                return "assets/" + name
+    except OSError:
+        pass
+    return ""
+
+
+STYLE_ASSET = _first_asset(".css")
 
 SECURITY_HEADERS = (
     (
@@ -292,9 +308,13 @@ class Handler(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(body)
 
-    def send_json(self, code: int, payload: dict) -> None:
+    def send_json(
+        self, code: int, payload: dict, extra: list[tuple[str, str]] | None = None
+    ) -> None:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        self._send(code, body, "application/json; charset=utf-8", [("Cache-Control", "no-store")])
+        headers = [("Cache-Control", "no-store")]
+        headers.extend(extra or ())
+        self._send(code, body, "application/json; charset=utf-8", headers)
 
     def send_html(self, code: int, html: str, extra: list[tuple[str, str]] | None = None) -> None:
         headers = [("Cache-Control", "no-store")]
@@ -308,16 +328,14 @@ class Handler(BaseHTTPRequestHandler):
 
     @staticmethod
     def _read_file(name: str) -> str:
-        with open(os.path.join(BASE_DIR, name), encoding="utf-8") as fh:
+        with open(os.path.join(DIST_DIR, name), encoding="utf-8") as fh:
             return fh.read()
 
-    def serve_page(self, name: str, replacements: dict[str, str] | None = None, code: int = 200) -> None:
+    def serve_page(self, name: str, code: int = 200) -> None:
         try:
             html = self._read_file(name)
         except OSError:
-            return self.send_json(500, {"error": "页面缺失"})
-        for key, value in (replacements or {}).items():
-            html = html.replace(key, value)
+            return self.send_json(500, {"error": "页面缺失，请先执行 npm run build"})
         self.send_html(code, html)
 
     # ---- 鉴权 ----
@@ -405,31 +423,31 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/login":
             if self.is_logged_in():
                 return self.redirect("./")
-            return self.serve_page("login.html", {"{{error}}": ""})
+            return self.serve_page("login.html")
         if path == "/api/plans":
             if not self.require_api():
                 return
             return self.send_json(200, {"items": list_items()})
-        if path.startswith("/static/"):
-            return self.serve_static(path[len("/static/") :])
-        if path == "/favicon.ico":
-            return self.serve_static("favicon.svg")
+        if path.startswith("/assets/"):
+            return self.serve_asset(path[len("/assets/") :])
         self.not_found()
 
     def not_found(self) -> None:
         """接口路径回 JSON，页面路径回一张极简 404 页。"""
         if unquote(urlparse(self.path).path).startswith("/api/"):
             return self.send_json(404, {"error": "接口不存在"})
+        style = f'<link rel="stylesheet" href="{STYLE_ASSET}">' if STYLE_ASSET else ""
         self.send_html(
             404,
             '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width, initial-scale=1">'
+            '<meta name="color-scheme" content="dark">'
             "<title>页面不存在 · 计划</title>"
-            '<link rel="icon" href="static/favicon.svg" type="image/svg+xml">'
-            '<script src="static/theme.js"></script>'
-            '<link rel="stylesheet" href="static/style.css"></head>'
-            '<body><main class="wrap"><p class="empty">页面不存在。<a href="./">回到计划</a></p>'
-            "</main></body></html>",
+            '<link rel="icon" href="data:,">'
+            f"{style}</head>"
+            '<body><main><header class="head"><div><h1>页面不存在</h1>'
+            '<p class="sub">这个地址没有内容。</p></div></header>'
+            '<div class="content"><p><a href="./">回到计划</a></p></div></main></body></html>',
         )
 
     def _post(self) -> None:
@@ -493,33 +511,27 @@ class Handler(BaseHTTPRequestHandler):
     # ---- 登录 / 退出 ----
 
     def handle_login(self) -> None:
-        content_type = (self.headers.get("Content-Type") or "").lower()
-        if not content_type.startswith("application/x-www-form-urlencoded"):
-            return self.send_json(415, {"error": "表单格式错误"})
-        body = self.read_body()
-        if body is None:
+        if not self.same_origin():
+            return self.send_json(403, {"error": "跨站请求被拒绝"})
+        data = self.read_json()
+        if data is None:
             return self.send_json(400, {"error": "请求格式错误"})
-        form = parse_qs(body.decode("utf-8", "replace"))
-        username = (form.get("username") or [""])[0].strip()
-        password = (form.get("password") or [""])[0]
+        username = data.get("username")
+        password = data.get("password")
+        if not isinstance(username, str) or not isinstance(password, str):
+            return self.send_json(400, {"error": "请求格式错误"})
         ip = _client_key(self)
         if _login_locked(ip):
-            return self.serve_page(
-                "login.html",
-                {"{{error}}": "密码错误次数过多，请过 10 分钟再试"},
-                code=429,
-            )
-        if not check_login(username, password):
+            return self.send_json(429, {"error": "密码错误次数过多，请过 10 分钟再试"})
+        if not check_login(username.strip(), password):
             _note_login_fail(ip)
-            return self.serve_page(
-                "login.html", {"{{error}}": "账号或密码不对，请重试"}, code=401
-            )
+            return self.send_json(401, {"error": "账号或密码不对，请重试"})
         _clear_login_fails(ip)
         cookie = (
             f"{SESSION_COOKIE}={make_session()}; Path=/; Max-Age={SESSION_TTL}; "
             f"HttpOnly; SameSite=Lax" + ("; Secure" if COOKIE_SECURE else "")
         )
-        return self.redirect("./", [("Set-Cookie", cookie)])
+        return self.send_json(200, {"ok": True}, [("Set-Cookie", cookie)])
 
     def handle_logout(self) -> None:
         if not self.same_origin():
@@ -527,17 +539,18 @@ class Handler(BaseHTTPRequestHandler):
         cookie = f"{SESSION_COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax" + (
             "; Secure" if COOKIE_SECURE else ""
         )
-        return self.redirect("login", [("Set-Cookie", cookie)])
+        return self.send_json(200, {"ok": True}, [("Set-Cookie", cookie)])
 
-    # ---- 静态资源 ----
+    # ---- 前端构建产物 ----
 
-    def serve_static(self, relative: str) -> None:
+    def serve_asset(self, relative: str) -> None:
         relative = relative.replace("\\", "/").lstrip("/")
-        target = os.path.realpath(os.path.join(STATIC_DIR, relative))
-        if not target.startswith(os.path.realpath(STATIC_DIR) + os.sep) or not os.path.isfile(target):
+        root = os.path.realpath(ASSETS_DIR)
+        target = os.path.realpath(os.path.join(root, relative))
+        if not target.startswith(root + os.sep) or not os.path.isfile(target):
             return self.send_json(404, {"error": "资源不存在"})
         ext = os.path.splitext(target)[1].lower()
-        if ext not in STATIC_TYPES:
+        if ext not in ASSET_TYPES:
             return self.send_json(404, {"error": "资源不存在"})
         try:
             with open(target, "rb") as fh:
@@ -547,7 +560,7 @@ class Handler(BaseHTTPRequestHandler):
         self._send(
             200,
             body,
-            STATIC_TYPES[ext],
+            ASSET_TYPES[ext],
             [("Cache-Control", "no-cache, must-revalidate")],
         )
 
@@ -570,6 +583,8 @@ def main() -> None:
     host = os.environ.get("HOST", "0.0.0.0")
     port = int(sys.argv[1]) if len(sys.argv) > 1 else int(os.environ.get("PORT", "8130"))
     init_db()
+    if not os.path.isfile(os.path.join(DIST_DIR, "index.html")):
+        print("警告：dist/index.html 不存在，请先在项目根目录执行 npm install && npm run build", file=sys.stderr)
     server = PlanServer((host, port), Handler)
     print(f"计划 · Plan2Execute 已启动: http://{host}:{port}  数据目录 {DATA_DIR}")
     try:
