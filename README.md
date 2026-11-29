@@ -51,7 +51,7 @@
 | 前端 | Vue 3（`<script setup>`）+ Vite 8 + Element Plus 2.14（含 `@element-plus/icons-vue`） |
 | 后端 | Python 3.10+ 标准库（`http.server` + `sqlite3` + `urllib`），零第三方依赖 |
 | 存储 | SQLite 单文件（`plans` 计划表 + `ai_messages` 对话表） |
-| AI | 阿里云百炼 DashScope 的 OpenAI 兼容接口；默认 `qwen-plus`（带函数调用），图片走 `qwen3-vl-plus` |
+| AI | 阿里云百炼 DashScope 的 OpenAI 兼容接口；默认 `qwen3.5-plus`（函数调用更稳），图片走 `qwen3-vl-plus` |
 | 部署 | 前端构建产物由 Python 进程托管，systemd + Caddy 反向代理 |
 
 ## 目录结构
@@ -117,7 +117,7 @@ npm run dev          # 终端 2 → http://localhost:5173
 | `HOST` / `PORT` | `0.0.0.0` / `8130` | 监听地址 / 端口 |
 | `DASHSCOPE_API_KEY` | 空 | 百炼 API Key；不配时 AI 接口返回 503，其余功能不受影响 |
 | `AI_BASE_URL` | DashScope 公网兼容接口 | 专属工作空间等场景可覆盖 |
-| `AI_MODEL` | `qwen-plus` | 文本 + 工具调用模型 |
+| `AI_MODEL` | `qwen3.5-plus` | 文本 + 工具调用模型 |
 | `AI_VISION_MODEL` | `qwen3-vl-plus` | 截图提问用的视觉模型 |
 | `AI_TIMEOUT` | `60` | 调用超时（秒） |
 

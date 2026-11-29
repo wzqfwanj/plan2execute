@@ -74,7 +74,7 @@ AI_API_KEY = (os.environ.get("DASHSCOPE_API_KEY") or os.environ.get("AI_API_KEY"
 AI_BASE_URL = (
     os.environ.get("AI_BASE_URL") or "https://dashscope.aliyuncs.com/compatible-mode/v1"
 ).rstrip("/")
-AI_MODEL = os.environ.get("AI_MODEL", "qwen-plus")
+AI_MODEL = os.environ.get("AI_MODEL", "qwen3.5-plus")
 AI_VISION_MODEL = os.environ.get("AI_VISION_MODEL", "qwen3-vl-plus")
 AI_TIMEOUT = int(os.environ.get("AI_TIMEOUT", "60"))
 AI_MAX_ROUNDS = 3
@@ -331,10 +331,11 @@ def _ai_system_prompt() -> str:
         "你是「计划」应用里的助手，帮用户查看、新增、勾选计划。\n"
         "规则：\n"
         "1. 用中文回答，简洁直接；不要编造列表里没有的计划。\n"
-        "2. 用户要新增计划时调用 add_plan；要勾选或取消勾选时调用 set_plan_done，id 只能取自下面的列表。\n"
-        "3. 一次最多改 5 条；不确定指哪一条时先问清楚，不要猜。\n"
-        "4. 改完后用一两句话说明改了什么，不要复述整个列表。\n"
-        "5. 你只能通过工具改计划；不要声称做了实际没做的事。\n"
+        "2. 用户要求新增或勾选计划时，必须先调用对应工具，拿到工具结果后再回答；"
+        "没有工具结果时，绝对不能声称已经改好。\n"
+        "3. add_plan 用来新增；set_plan_done 用来勾选/取消勾选，id 只能取自下面的列表。\n"
+        "4. 一次最多改 5 条；不确定指哪一条时先问清楚，不要猜。\n"
+        "5. 改完后用一两句话说明改了什么，不要复述整个列表；问问题就直接答，不用调用工具。\n"
         f"\n当前计划（id / 状态 / 内容）：\n{listing}"
     )
 

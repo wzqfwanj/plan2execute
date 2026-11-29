@@ -57,7 +57,7 @@ COOKIE_SECURE=1
 PORT=8130
 DASHSCOPE_API_KEY=sk-把这里换成百炼的Key
 AI_BASE_URL=https://dashscope.aliyuncs.com/compatible-mode/v1
-AI_MODEL=qwen-plus
+AI_MODEL=qwen3.5-plus
 AI_VISION_MODEL=qwen3-vl-plus
 EOF
 sudo chmod 600 /etc/plan2execute.env
@@ -69,7 +69,7 @@ AI 部分说明：
 - 不填 `DASHSCOPE_API_KEY` 也能部署，助手会提示「未配置服务密钥」，计划功能不受影响。
 - 用百炼**专属工作空间**时，`AI_BASE_URL` 填 `https://<workspace>.maas.aliyuncs.com/compatible-mode/v1`（可在控制台的工作空间详情里看到）。
 - 应用机需要能访问 `dashscope.aliyuncs.com`（或你的专属域名）；国内机器一般直连即可。
-- 模型可用 `AI_MODEL` / `AI_VISION_MODEL` 换，要求支持 OpenAI 兼容的函数调用（如 `qwen-plus`）。
+- 模型可用 `AI_MODEL` / `AI_VISION_MODEL` 换，要求支持 OpenAI 兼容的函数调用（推荐 `qwen3.5-plus`；`qwen-plus` 也能用但偶尔不触发工具调用）。
 
 生成口令的推荐做法：
 
@@ -155,7 +155,7 @@ sudo systemctl restart plan2execute
 | 500 且日志有 `unable to open database file` | 数据目录权限不对 | `ls -ld /var/lib/plan2execute`，应为 `plan2execute:plan2execute 700` |
 | 助手回复「还没配置服务密钥」 | 环境文件缺 `DASHSCOPE_API_KEY` | 补上 Key 后 `systemctl restart plan2execute` |
 | 助手报 502 / 连接失败 | Key 或 `AI_BASE_URL` 不对、模型名不可用、出网不通 | 看 `journalctl -u plan2execute`；先 `curl` 一下 `$AI_BASE_URL/models` |
-| 助手能聊但不能改计划 | 模型不支持函数调用 | 换成 `qwen-plus` 之类支持 tools 的模型 |
+| 助手能聊但不能改计划 | 模型不支持函数调用，或模型不按约定调用工具 | 换成 `qwen3.5-plus` 这类 tools 支持稳定的模型 |
 
 ## 8. 升级
 
